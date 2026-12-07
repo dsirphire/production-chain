@@ -911,8 +911,7 @@
     const box = document.getElementById("ab");
     box.innerHTML = `
       <p class="muted" style="margin-top:12px">Shiprocket se orders ki CSV export karo aur yahan file chuno, ya text paste karo.
-      Isse AWB aur order ID dono jud jayenge, aur scan pe model/details dikhega. Ye zaroori nahi hai – bina import ke bhi
-      scan karne pe order apne aap ban jata hai.</p>
+      CSV import se ek batch banega. Order Received automatic complete hoga. Sirf batch ke orders scan ho sakte hain.</p>
       <div class="card">
         <label for="file">CSV file</label><input id="file" type="file" accept=".csv,text/csv" style="padding-top:10px">
         <label for="csv">Ya paste karo (order_id, awb, details – har line me ek order)</label>
@@ -936,15 +935,15 @@
       const items = data.map((r) => ({ order_no: (r[iNo] || "").trim(), awb: iAwb >= 0 ? (r[iAwb] || "").trim() : "",
         details: iDet >= 0 ? (r[iDet] || "").trim() : "" })).filter((x) => x.order_no || x.awb);
       const out = document.getElementById("impr");
-      let n = 0, u = 0;
+      if (!items.length) return toast("Kuch valid order nahi mila");
+      const btn = document.getElementById("imp");
+      btn.disabled = true;
       try {
-        for (let i = 0; i < items.length; i += 500) {
-          out.textContent = `Import ho raha hai… ${i}/${items.length}`;
-          const r = await rpc("import_orders", { p_token: T(), p_rows: items.slice(i, i + 500) });
-          n += r.new; u += r.updated;
-        }
-        out.textContent = `Ho gaya: ${n} naye, ${u} update hue.`;
+        out.textContent = `Import ho raha hai… ${items.length} rows`;
+        const r = await rpc("import_orders", { p_token: T(), p_rows: items });
+        out.textContent = `Batch: ${r.code || "No new batch"} · ${r.count} orders received · ${r.new} naye · ${r.updated} existing · ${r.skipped} already linked`;
       } catch (e) { out.textContent = e.message; }
+      finally { btn.disabled = false; }
     };
   }
 
