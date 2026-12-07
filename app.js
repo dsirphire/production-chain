@@ -109,7 +109,7 @@
   // ---------- router ----------
   let refreshTimer;
   async function render() {
-    clearInterval(refreshTimer);
+    clearInterval(refreshTimer); closeModal();
     let view = (location.hash || "#scan").slice(1);
     if (!session) {
       stopCam(); renderNav(null);
@@ -223,6 +223,7 @@
     if (store.get("camOn")) startCam();
     renderLastResult(); renderBatchBox(); loadSummary(); loadBatchPicker();
     if (mode === "single" && batchSession) refreshBatch();
+    clearInterval(refreshTimer); refreshTimer=setInterval(()=>{if(!document.hidden && $modal.hidden && document.getElementById("sum")){loadSummary();loadBatchPicker();}},15000);
   }
 
   async function startCam() {
@@ -553,7 +554,7 @@
       box.innerHTML = `
         <div class="grid2" style="margin-top:14px">
           <div class="card stat"><b>${s.taken_today}</b><span>Aaj liye</span></div>
-          <div class="card stat"><b style="color:#B45309">${s.with_me}</b><span>Abhi mere paas</span></div>
+          <div class="card stat"><b style="color:#B45309">${s.with_me}</b><span>Abhi mere paas (last recorded)</span></div>
         </div>
         <p><a href="#chain">Mere pending orders aur models dekho</a></p><h2>Recent scans</h2>
         <div class="list">${(s.recent || []).map((x) => `<div><div class="grow"><b>${esc(x.order_no)}</b>
@@ -583,29 +584,43 @@
     toast(r.moved + " order update hue" + ((r.missing || []).length ? " · nahi mile: " + r.missing.join(", ") : ""));
     return true;
   }
-  function closeModal() { $modal.hidden = true; $modal.innerHTML = ""; }
+  function closeModal() { clearInterval(journeyTimer); journeyGeneration++; $modal.hidden = true; $modal.innerHTML = ""; }
 
   async function loadBatchPicker(){
     const box=document.getElementById("myBatches"); if(!box)return;
     try { const rows=await rpc("chain_batches",{p_token:T()}); if(!box.isConnected)return;
+      const oldDate=box.querySelector("#batchDateFilter")?.value||"";
       box.innerHTML=`<h2>Day-wise batches</h2><div class="card"><input id="batchDateFilter" type="date"><div id="batchPickerRows"></div></div>`;
       const draw=()=>{const date=box.querySelector("#batchDateFilter").value; const list=box.querySelector("#batchPickerRows");
-        list.innerHTML=rows.filter(b=>!date||new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Kolkata",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date(b.created_at))===date).map(b=>`<div class="card"><b>${esc(b.code)}</b> · ${esc(fmtTime(b.created_at))}<div>${b.total} total · ${b.shipped} shipped · ${b.total-b.shipped} pending</div><button data-progress="${esc(b.code)}">Stage comparison</button> ${b.finished_at?"Finished":`<button data-open-batch="${esc(b.code)}">Open for scanning</button>`}</div>`).join("")||"No batches";
+        list.innerHTML=rows.filter(b=>!date||new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Kolkata",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date(b.created_at))===date).map(b=>`<div class="card"><b>${esc(b.code)}</b> · ${esc(fmtTime(b.created_at))}<div>${b.total} total · ${b.shipped} shipped · ${b.total-b.shipped} pending</div><button data-progress="${esc(b.code)}">Done / Pending journey</button> ${b.finished_at?"Finished":`<button data-open-batch="${esc(b.code)}">Open for scanning</button>`}</div>`).join("")||"No batches";
         list.querySelectorAll("[data-progress]").forEach(b=>b.onclick=()=>openBatchManage(b.dataset.progress));
         list.querySelectorAll("[data-open-batch]").forEach(b=>b.onclick=()=>{mode="single";batchSession=b.dataset.openBatch;store.set("batchSession",batchSession);batchData=null;viewScan();});};
-      box.querySelector("#batchDateFilter").onchange=draw;draw();
+      box.querySelector("#batchDateFilter").value=oldDate;box.querySelector("#batchDateFilter").onchange=draw;draw();
     }catch(e){box.textContent=e.message;}
   }
-  async function openBatchManage(code, after) {
+  // Read-only batch journey; current holder and historical scans are separate.
+  function journeyState(o,s) {
+    if (s.position===1) return "imported";
+    if(o.position>=s.position) return o.scanned.includes(s.id)?"scanned":"override";
+    return o.position===s.position-1?"ready":"waiting";
+  }
+  let journeyTimer, journeyGeneration=0;
+  async function openBatchManage(code, after, initialStage, initialFilter) {
+    clearInterval(journeyTimer); const gen=++journeyGeneration;
     let v; try{v=await rpc("chain_batch_progress",{p_token:T(),p_code:code});}catch(e){return toast(e.message);}
-    $modal.innerHTML=`<div class="sheet"><div class="row between"><h1>${esc(v.code)}</h1><button id="mclose">Close</button></div><p>${v.total} total orders · ${esc(fmtTime(v.created_at))}</p><div id="progressCounts"></div><label>Stage</label><select id="progressStage">${v.stages.map(s=>`<option value="${s.id}" ${s.id===v.my_stage?"selected":""}>${esc(s.name)}</option>`).join("")}</select><label>Filter</label><select id="progressFilter"><option value="pending">Pending / waiting</option><option value="ready">Ready to scan</option><option value="scanned">Scanned</option><option value="override">Admin override / bypass</option><option value="all">All</option></select><input id="progressQuery" placeholder="Search model, order, AWB, holder"><div id="progressRows"></div>${isAdmin()&&!v.finished_at?`<h2>Admin override</h2><p class="muted">Scan barcode or enter order IDs; select the stage to mark reached. Reason required.</p><input id="overrideCodes" placeholder="Order ID / AWB (comma separated)"><select id="overrideStage">${stageOptions(v.stages)}</select><input id="overrideReason" placeholder="Reason required"><button id="overrideGo" class="primary">Override selected orders</button>`:""}</div>`;
-    $modal.hidden=false;document.getElementById("mclose").onclick=closeModal;
-    const get=id=>document.getElementById(id);
-    const state=(o,s)=>o.scanned.includes(s.id)?"scanned":(o.overrides.includes(s.id)||o.position>=s.position)?"override":o.position===s.position-1?"ready":"waiting";
-    get("progressCounts").innerHTML=v.stages.map(s=>{const n=v.orders.filter(o=>state(o,s)==="scanned").length,a=v.orders.filter(o=>state(o,s)==="override").length,r=v.orders.filter(o=>state(o,s)==="ready").length;return `<div class="card"><button class="link" data-progress-stage="${s.id}">${esc(s.name)}</button><div class="muted">Assigned: ${esc(s.assigned||"Not assigned")}</div><b>${v.total} total · ${n} scanned · ${a} override/bypassed · ${v.total-n-a} pending</b><div>${r} ready to scan · ${v.total-n-a-r} waiting previous stage</div></div>`;}).join("");
-    const draw=()=>{const s=v.stages.find(s=>s.id===Number(get("progressStage").value));const f=get("progressFilter").value,q=get("progressQuery").value.toLowerCase();const rows=v.orders.filter(o=>{const st=state(o,s);return (f==="all"||f===st||(f==="pending"&&["ready","waiting"].includes(st)))&&JSON.stringify(o).toLowerCase().includes(q);});get("progressRows").innerHTML=`<h2>${rows.length} orders</h2>`+rows.map(o=>`<div class="card"><b>${esc(o.code)}</b> · ${esc(o.details||"Model not imported")}<div>${esc(o.awb||"")}</div><div>${esc(o.stage||"Unscanned")} · Last scanned by: ${esc(o.holder||"Unassigned")}</div><div class="muted">${esc(state(o,s))} · ${esc(fmtTime(o.stage_since))}</div></div>`).join("");};
-    get("progressStage").onchange=draw;get("progressFilter").onchange=draw;get("progressQuery").oninput=draw; $modal.querySelectorAll("[data-progress-stage]").forEach(b=>b.onclick=()=>{get("progressStage").value=b.dataset.progressStage;draw();});draw();
-    if(get("overrideGo"))get("overrideGo").onclick=async()=>{try{const codes=get("overrideCodes").value.toUpperCase().split(/[,\s]+/).filter(Boolean);if(!codes.length)return toast("Enter order ID / AWB");if(await doAdminMove(codes,get("overrideStage").value,get("overrideReason").value,v.code)){if(after)after();openBatchManage(code,after);}}catch(e){toast(e.message);}};
+    if(gen!==journeyGeneration)return;
+    const stage=initialStage||v.my_stage||v.stages[0].id;
+    $modal.innerHTML=`<div class="sheet journey"><div class="row between"><h1>${esc(v.code)}</h1><button id="mclose">Close</button></div><p class="muted">${esc(fmtTime(v.created_at))} · Original batch: <b>${v.total} orders</b> · ${v.finished_at?"Finished":"Active"}</p><div id="journeyLive" class="muted"></div><div id="progressCounts"></div><h2>Order details</h2><label>Stage</label><select id="progressStage">${v.stages.map(s=>`<option value="${s.id}" ${s.id===stage?"selected":""}>${esc(s.name)}</option>`).join("")}</select><label>Filter</label><select id="progressFilter">${[["pending","Pending (all)"],["ready","Ready to scan"],["waiting","Waiting previous stage"],["done","Done (including overrides)"],["scanned","Physical scans"],["override","Admin override / bypass"],["held","Currently at stage"],["all","All orders"]].map(([k,l])=>`<option value="${k}">${l}</option>`).join("")}</select><label>Scanned by (for done list)</label><select id="journeyPerson"><option value="">All employees</option></select><input id="progressQuery" placeholder="Search model, order, AWB, holder"><div id="progressRows"></div>${isAdmin()&&!v.finished_at?`<h2>Admin override</h2><input id="overrideCodes" placeholder="Order ID / AWB (comma separated)"><select id="overrideStage">${stageOptions(v.stages)}</select><input id="overrideReason" placeholder="Reason required"><button id="overrideGo" class="primary">Override selected orders</button>`:""}</div>`;
+    $modal.hidden=false; const get=id=>document.getElementById(id); get("mclose").onclick=closeModal; get("progressFilter").value=initialFilter||"pending";
+    const done=st=>["scanned","override","imported"].includes(st);
+    function people(){const sel=get("journeyPerson"),old=sel.value,s=v.stages.find(s=>s.id===Number(get("progressStage").value));const names=new Map();v.orders.forEach(o=>(o.history||[]).filter(e=>!e.undone&&e.stage_id===s.id).forEach(e=>names.set(e.user_id,e.person)));sel.innerHTML='<option value="">All employees</option>'+Array.from(names,([id,n])=>`<option value="${id}">${esc(n)}</option>`).join("");if(names.has(Number(old)))sel.value=old;}
+    function draw(){const s=v.stages.find(s=>s.id===Number(get("progressStage").value));if(!s)return;const f=get("progressFilter").value,q=get("progressQuery").value.toLowerCase(),person=get("journeyPerson").value;const rows=v.orders.filter(o=>{const st=journeyState(o,s);return (f==="all"||f===st||(f==="pending"&&!done(st))||(f==="done"&&done(st))||(f==="held"&&o.position===s.position&&!o.done))&&(!person||(o.history||[]).some(e=>!e.undone&&e.stage_id===s.id&&String(e.user_id)===person))&&JSON.stringify(o).toLowerCase().includes(q);});get("progressRows").innerHTML=`<h2>${rows.length} orders · ${esc(s.name)}</h2>`+rows.map(o=>`<div class="card journey-order"><button class="link" data-journey-order="${esc(o.code)}"><b>${esc(o.code)}</b></button> · ${esc(o.details||"Model not imported")}<div class="muted">AWB: ${esc(o.awb||"—")} · ${esc(journeyState(o,s))}</div><div>Last recorded: ${esc(o.stage||"Unscanned")} · ${esc(o.holder||"Unassigned")} · ${esc(fmtTime(o.stage_since))}</div><details><summary>Full order journey</summary>${(o.history||[]).map(e=>`<div class="journey-event"><b>${esc((v.stages.find(t=>t.id===e.stage_id)||{}).name||"Stage")}</b> · ${esc(e.person)}<div class="muted">${esc(fmtTime(e.at))} · ${e.undone?"Undone":e.override?"Admin override":(v.stages.find(t=>t.id===e.stage_id)||{}).position===1?"Automatic import":"Barcode scan"}</div></div>`).join("")||"No history"}</details></div>`).join("")||`<p class="muted">No matching orders</p>`;get("progressRows").querySelectorAll("[data-journey-order]").forEach(b=>b.onclick=()=>{closeModal();goSearch(b.dataset.journeyOrder);});}
+    function counts(){get("progressCounts").innerHTML=v.stages.map(s=>{const n=v.orders.filter(o=>done(journeyState(o,s))).length,r=v.orders.filter(o=>journeyState(o,s)==="ready").length,w=v.total-n-r,ov=v.orders.filter(o=>journeyState(o,s)==="override").length;const actors=new Map((s.people||[]).map(p=>[p.id,{name:p.name,assigned:true,codes:new Set()}]));v.orders.forEach(o=>(o.history||[]).filter(e=>e.stage_id===s.id&&!e.undone&&!e.override).forEach(e=>{if(!actors.has(e.user_id))actors.set(e.user_id,{name:e.person,codes:new Set()});actors.get(e.user_id).codes.add(o.code);}));return `<div class="journey-step"><div class="journey-number">${s.position}</div><div class="card journey-card"><b>${esc(s.name)}</b><div class="muted">${s.position===1?"Automatic batch import":esc(s.assigned||"Not assigned")} · Original total ${v.total}</div><div class="journey-track"><i style="width:${v.total?100*n/v.total:0}%"></i></div><div class="journey-actions">${[["done",n,"Done"],["pending",v.total-n,"Pending"],["ready",r,"Ready"],["waiting",w,"Waiting"],["held",v.orders.filter(o=>o.position===s.position&&!o.done).length,"Here"],["override",ov,"Override"]].map(([k,c,l])=>`<button data-js="${s.id}" data-jf="${k}"><b>${c}</b> ${l}</button>`).join("")}</div>${Array.from(actors,([id,p])=>`<div class="journey-person"><b>${esc(p.name)}</b> · ${p.assigned?"Assigned":"Past scanner"} · <button class="link" data-js="${s.id}" data-jf="done" data-jp="${id}">${p.codes.size} recorded</button>${p.assigned?` · <button class="link" data-js="${s.id}" data-jf="pending">${v.total-n} shared stage pending</button>`:""}</div>`).join("")}</div></div>`;}).join("");get("progressCounts").querySelectorAll("[data-js]").forEach(b=>b.onclick=()=>{get("progressStage").value=b.dataset.js;get("progressFilter").value=b.dataset.jf;people();get("journeyPerson").value=b.dataset.jp||"";draw();get("progressRows").scrollIntoView({block:"start",behavior:"smooth"});});}
+    get("progressStage").onchange=()=>{people();draw();};get("progressFilter").onchange=()=>{get("journeyPerson").value="";draw();};get("journeyPerson").onchange=draw;get("progressQuery").oninput=draw;people();counts();draw();get("journeyLive").textContent="Updated: "+fmtTime(new Date());
+    let busy=false;async function refresh(){if(busy||gen!==journeyGeneration||$modal.hidden)return;busy=true;try{const next=await rpc("chain_batch_progress",{p_token:T(),p_code:code});if(gen!==journeyGeneration||$modal.hidden)return;const changed=JSON.stringify(next)!==JSON.stringify(v);v=next;if(changed){people();counts();draw();}get("journeyLive").textContent="Live · "+fmtTime(new Date());}catch(e){if(gen===journeyGeneration&&get("journeyLive"))get("journeyLive").textContent="Refresh failed — last data shown";}finally{busy=false;}}
+    if(initialFilter)get("progressRows").scrollIntoView({block:"start"});
+    journeyTimer=setInterval(()=>{if(!document.hidden)refresh();},10000);
+    if(get("overrideGo"))get("overrideGo").onclick=async()=>{try{const codes=get("overrideCodes").value.toUpperCase().split(/[,\s]+/).filter(Boolean);if(!codes.length)return toast("Enter order ID / AWB");if(await doAdminMove(codes,get("overrideStage").value,get("overrideReason").value,v.code)){if(after)after();await refresh();}}catch(e){toast(e.message);}};
   }
   function goSearch(code) {
     store.set("lastSearch", code);
@@ -615,7 +630,10 @@
   // ---------- dashboard ----------
   async function viewDash() {
     $app.innerHTML = `<div class="center muted">Loading…</div>`;
+    let selectedBatch="", selectedDate="", batchMode="active", busy=false;
     const load = async () => {
+      if(busy)return; busy=true;
+      try {
       let d;
       try { d = await rpc("dashboard", { p_token: T() }); } catch (e) { return showError(e); }
       if ((location.hash || "").slice(1) !== "dash") return;
@@ -640,27 +658,41 @@
             <input id="pnote" class="grow" placeholder="Wajah (optional)">
             <button class="primary">Priority lagao</button></form>
         </div>
-        <p><a href="#chain">Full chain: models, pending, employees, dated batches</a></p><h2>Kaunse stage pe kitne orders</h2>
-        <div class="list">${d.stages.map((s, i) => `<div>
-            <span class="badge">${i + 1}</span>
-            <div class="grow"><b>${esc(s.name)}</b><div class="muted">${esc(s.people || "Koi assign nahi")} · limit ${esc(s.limit_hours)} ghante</div></div>
-            <div style="text-align:right"><b style="font-size:18px">${s.count}</b>${s.stuck ? `<div style="color:#B91C1C;font-size:12px">${s.stuck} atke</div>` : ""}</div>
-          </div>`).join("")}</div>
-        <p class="muted">Aakhri stage pe aaj ke shipped orders dikhte hain.</p>
+        <section class="card dash-progress"><div class="row between"><div><h1>Batch progress</h1><div class="muted">Original quantity · stage completion · pending orders</div></div><a href="#chain">Full chain</a></div>
+        <div class="dash-filters"><label>Batch date (IST)<input type="date" id="dashDate"></label><label>Show<select id="dashMode"><option value="active">Active batches</option><option value="all">All batches</option></select></label><label>Batch<select id="dashBatch"></select></label></div>
+        <div id="dashProgressLive" class="muted" role="status"></div><div id="dashProgressRows"></div></section>
+        <details class="card dash-current"><summary>Current order location (not cumulative)</summary><div class="list">${d.stages.map((s,i)=>`<div><span class="badge">${i+1}</span><div class="grow"><b>${esc(s.name)}</b><div class="muted">${esc(s.people||"Koi assign nahi")} · limit ${esc(s.limit_hours)} ghante</div></div><b>${s.count}</b>${s.stuck?`<span class="danger">${s.stuck} delayed</span>`:""}</div>`).join("")}</div></details>
         ${d.stuck_list.length ? `<h2>Atke hue orders (tap karke clear karo)</h2><div class="list">${d.stuck_list.map((x) => `<div>
             <div class="grow"><button class="link" style="padding:0" data-go="${esc(x.order_no)}"><b>${esc(x.order_no)}</b></button><div class="muted">${esc(x.stage)} · ${esc(x.person || "")}</div></div>
             <span style="color:#B91C1C;font-size:13px">${esc(ago(x.stage_since))}</span></div>`).join("")}</div>` : ""}
         ${d.flags.length ? `<h2>Problems (flags)</h2><div class="list">${d.flags.map((f) => `<div>
             <div class="grow"><button class="link" style="padding:0" data-go="${esc(f.order_no)}"><b>${esc(f.order_no)}</b></button> · ${esc(f.reason)}<div class="muted">${esc(f.person || "")} · ${esc(fmtTime(f.created_at))}</div></div>
             <button class="link" data-res="${f.id}">Solve</button></div>`).join("")}</div>` : ""}
-        ${(d.batches || []).length ? `<h2>Batches (pichhle 3 din) – kitne ka bana, abhi kahan hai</h2>
-          <div class="list">${d.batches.map((b) => `<div style="display:block">
-            <div class="row between"><b>${esc(b.code)}</b><button class="link" data-manage="${esc(b.code)}">Manage</button></div>
-            <div class="muted"><b style="color:#111827">${b.total} ka batch</b> · ${esc(b.created_by || "")}${b.created_stage ? " (" + esc(b.created_stage) + ")" : ""} · ${esc(fmtTime(b.created_at))}</div>
-            <div class="spread">${(b.spread || []).map((s) => `<span class="chip gray">${esc(s.stage)}${s.person ? " – " + esc(s.person) : ""}: <b style="color:#111827">${s.n}</b></span>`).join("")}</div>
-          </div>`).join("")}</div>` : ""}
         <h2>Team ke remarks (baatcheet)</h2>
         <div class="card">${remarksHtml((d.remarks || []).map((r) => Object.assign({}, r, { batch: r.target }))) || `<div class="muted">Abhi koi remark nahi</div>`}</div>`;
+      const dateEl=document.getElementById("dashDate"), modeEl=document.getElementById("dashMode"), batchEl=document.getElementById("dashBatch"), rowsEl=document.getElementById("dashProgressRows"), liveEl=document.getElementById("dashProgressLive");
+      dateEl.value=selectedDate; modeEl.value=batchMode;
+      let progressSeq=0, batches=[];
+      async function drawProgress(){
+        const seq=++progressSeq, code=selectedBatch;
+        if(!code){rowsEl.innerHTML='<p class="muted">No matching batches</p>';return;}
+        liveEl.textContent="Updating batch…";
+        try{
+          const v=await rpc("chain_batch_progress",{p_token:T(),p_code:code});
+          if(seq!==progressSeq||!rowsEl.isConnected)return;
+          const doneState=o=>["imported","scanned","override"].includes(o);
+          const total=v.total, shipped=v.orders.filter(o=>o.done).length;
+          rowsEl.innerHTML=`<div class="row between dash-batch-title"><div><h1>${esc(v.code)}</h1><div class="muted">${esc(fmtTime(v.created_at))} · ${v.finished_at?"Finished":"Active"}</div></div><button id="dashFullJourney">Full journey</button></div>
+          <div class="grid3 dash-totals"><div class="stat"><b>${total}</b><span>Original orders</span></div><div class="stat"><b class="dash-green">${shipped}</b><span>Shipped</span></div><div class="stat"><b class="dash-red">${total-shipped}</b><span>Remaining</span></div></div>
+          ${v.stages.map(st=>{const n=v.orders.filter(o=>doneState(journeyState(o,st))).length,ready=v.orders.filter(o=>journeyState(o,st)==="ready").length,waiting=total-n-ready,ov=v.orders.filter(o=>journeyState(o,st)==="override").length,pct=total?Math.round(n*100/total):0;return `<div class="dash-stage"><div class="row between"><div class="grow"><b>${st.position}. ${esc(st.name)}</b><div class="muted">${st.position===1?"Admin · Automatic import":esc(st.assigned||"Not assigned")}</div></div><b>${pct}%</b></div><div class="journey-track" role="progressbar" aria-label="${esc(st.name)} completion" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"><i style="width:${pct}%"></i></div><div class="dash-metrics">${[["done",n,"Done"],["pending",total-n,"Pending"],["ready",ready,"Ready to scan"],["waiting",waiting,"Previous pending"]].map(([f,num,label])=>`<button data-dstage="${st.id}" data-dfilter="${f}" class="dash-metric ${f}"><b>${num}</b><span>${label}</span></button>`).join("")}</div>${ov?`<div class="muted">${ov} admin bypass / override included in Done</div>`:""}</div>`;}).join("")}`;
+          rowsEl.querySelector("#dashFullJourney").onclick=()=>openBatchManage(code,load);
+          rowsEl.querySelectorAll("[data-dstage]").forEach(b=>b.onclick=()=>openBatchManage(code,load,Number(b.dataset.dstage),b.dataset.dfilter));
+          liveEl.textContent="Live · "+fmtTime(new Date());
+        }catch(e){if(seq===progressSeq&&rowsEl.isConnected)liveEl.textContent="Batch update failed: "+e.message;}
+      }
+      function choose(){const filtered=batches.filter(b=>(batchMode==="all"||!b.finished_at)&&(!selectedDate||new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Kolkata",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date(b.created_at))===selectedDate));if(!filtered.some(b=>b.code===selectedBatch))selectedBatch=filtered[0]?.code||"";batchEl.innerHTML=filtered.map(b=>`<option value="${esc(b.code)}">${esc(b.code)} · ${b.total} orders</option>`).join("")||'<option value="">No batches</option>';batchEl.value=selectedBatch;drawProgress();}
+      dateEl.onchange=()=>{selectedDate=dateEl.value;choose();};modeEl.onchange=()=>{batchMode=modeEl.value;choose();};batchEl.onchange=()=>{selectedBatch=batchEl.value;drawProgress();};
+      try{batches=await rpc("chain_batches",{p_token:T()});if(rowsEl.isConnected)choose();}catch(e){if(rowsEl.isConnected)liveEl.textContent=e.message;}
       document.getElementById("rf").onclick = load;
       $app.querySelectorAll("[data-res]").forEach((b) => b.onclick = async () => {
         try { await rpc("resolve_flag", { p_token: T(), p_flag_id: Number(b.dataset.res) }); load(); } catch (e) { toast(e.message); }
@@ -677,16 +709,17 @@
         try { const r = await rpc("set_priority", { p_token: T(), p_codes: codes, p_on: true, p_note: val("pnote") || null }); toast(r.updated + " order PRIORITY ho gaye"); load(); }
         catch (e) { toast(e.message); }
       };
+      } finally {busy=false;}
     };
     await load();
-    refreshTimer = setInterval(() => { if ($modal.hidden && !document.activeElement.matches("input,select,textarea")) load(); }, 30000);
+    if((location.hash||"").slice(1)==="dash")refreshTimer = setInterval(() => { if (!document.hidden && $modal.hidden && !document.activeElement.matches("input,select,textarea")) load(); }, 15000);
   }
 
   function downloadChain(name,data,type) { const a=document.createElement("a"); a.href=URL.createObjectURL(new Blob([data],{type})); a.download=name; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),1000); }
   document.addEventListener("click",async e=>{const b=e.target.closest("[data-delete-remark]");if(!b)return;if(!confirm("Is message ko permanently delete karein?"))return;try{await rpc("delete_chain_remark",{p_token:T(),p_id:Number(b.dataset.deleteRemark)});b.parentElement.remove();toast("Message deleted");}catch(err){toast(err.message);}});
   async function viewChain(){
     $app.innerHTML=`<h1>Production Chain</h1><div class="card chain-filters"><label>Order / batch date (IST)<input type="date" id="chainDate"></label><input id="chainQuery" placeholder="Model, order, AWB, employee, batch"><select id="chainStatus"><option value="">All statuses</option><option>Pending</option><option>Delayed</option><option>Completed</option><option>Unscanned</option></select><button id="chainRefresh">Refresh</button><button id="chainExport">Export CSV</button></div><div id="chainRows">Loading…</div>`;
-    let data={orders:[],batches:[],employees:[]}, shown=[];const el=id=>document.getElementById(id);const draw=()=>{if(!el("chainRows"))return;const q=el("chainQuery").value.toLowerCase(),status=el("chainStatus").value;shown=data.orders.filter(o=>(!status||o.status===status)&&JSON.stringify(o).toLowerCase().includes(q));const count=x=>shown.filter(o=>o.status===x).length;el("chainRows").innerHTML=`<div class="grid2">${["Pending","Delayed","Completed","Unscanned"].map(x=>`<div class="card stat"><b>${count(x)}</b><span>${x}</span></div>`).join("")}</div><h2>Orders (${shown.length})</h2><div class="chain-table"><table><thead><tr><th>Order / model details</th><th>Status / holder</th><th>Batch / date</th></tr></thead><tbody>${shown.map(o=>`<tr><td><button class="link" data-chain-order="${esc(o.code)}">${esc(o.code)}</button><div>${esc(o.details||"Model details missing — import CSV")}</div><small>${esc(o.awb||"")}</small></td><td><b class="status-${o.status.toLowerCase()}">${o.status}</b><div>${esc(o.stage||"Not scanned")} · ${esc(o.person||"Unassigned")}</div><small>${esc(fmtTime(o.stage_since))}</small></td><td>${o.batches.map(b=>`<div>${esc(b.code)} · ${esc(b.date)}</div>`).join("")||"No batch"}<small>Added: ${esc(fmtTime(o.created_at))}</small></td></tr>`).join("")}</tbody></table></div>${isBoss()?`<h2>Day-wise batches</h2>${data.batches.map(b=>`<div class="card"><b>${esc(b.code)}</b> · ${esc(fmtTime(b.created_at))}<div>${b.total} total · ${b.completed} completed · ${b.pending} pending · ${b.finished_at?"Finished":"Active"}</div><button data-chain-batch="${esc(b.code)}">View orders</button> <button data-chain-progress="${esc(b.code)}">Stage comparison</button></div>`).join("")}<h2>Employee report (selected day / today)</h2>${data.employees.map(a=>`<div class="card"><b>${esc(a.name)}</b> · ${esc(a.stage||"Unassigned")}<div>${a.scanned} scanned · ${a.pending} currently held</div><button data-chain-person="${esc(a.name)}">View orders</button></div>`).join("")}`:""}`;el("chainRows").querySelectorAll("[data-chain-progress]").forEach(b=>b.onclick=()=>openBatchManage(b.dataset.chainProgress));el("chainRows").querySelectorAll("[data-chain-order]").forEach(b=>b.onclick=()=>goSearch(b.dataset.chainOrder));el("chainRows").querySelectorAll("[data-chain-batch],[data-chain-person]").forEach(b=>b.onclick=()=>{el("chainQuery").value=b.dataset.chainBatch||b.dataset.chainPerson;draw();window.scrollTo(0,0);});};const load=async()=>{try{data=await rpc("chain_data",{p_token:T(),p_date:el("chainDate").value||null});draw();}catch(e){if(el("chainRows"))el("chainRows").textContent=e.message;}};el("chainQuery").oninput=draw;el("chainStatus").onchange=draw;el("chainDate").onchange=load;el("chainRefresh").onclick=load;el("chainExport").onclick=()=>{const csv=v=>'"'+String(v??"").replace(/^[=+@-]/,"'$&").replace(/"/g,'""')+'"';downloadChain("chain-report.csv",[["Order","AWB","Model details","Status","Stage","Holder","Batches"],...shown.map(o=>[o.code,o.awb,o.details,o.status,o.stage,o.person,o.batches.map(b=>b.code+" "+b.date).join("; ")])].map(r=>r.map(csv).join(",")).join("\n"),"text/csv");};await load();refreshTimer=setInterval(()=>{if(document.activeElement&&!document.activeElement.matches("input,select"))load();},30000);
+    let data={orders:[],batches:[],employees:[]}, shown=[];const el=id=>document.getElementById(id);const draw=()=>{if(!el("chainRows"))return;const q=el("chainQuery").value.toLowerCase(),status=el("chainStatus").value;shown=data.orders.filter(o=>(!status||o.status===status)&&JSON.stringify(o).toLowerCase().includes(q));const count=x=>shown.filter(o=>o.status===x).length;el("chainRows").innerHTML=`<div class="grid2">${["Pending","Delayed","Completed","Unscanned"].map(x=>`<div class="card stat"><b>${count(x)}</b><span>${x}</span></div>`).join("")}</div><h2>Orders (${shown.length})</h2><div class="chain-table"><table><thead><tr><th>Order / model details</th><th>Status / holder</th><th>Batch / date</th></tr></thead><tbody>${shown.map(o=>`<tr><td><button class="link" data-chain-order="${esc(o.code)}">${esc(o.code)}</button><div>${esc(o.details||"Model details missing — import CSV")}</div><small>${esc(o.awb||"")}</small></td><td><b class="status-${o.status.toLowerCase()}">${o.status}</b><div>${esc(o.stage||"Not scanned")} · ${esc(o.person||"Unassigned")}</div><small>${esc(fmtTime(o.stage_since))}</small></td><td>${o.batches.map(b=>`<div>${esc(b.code)} · ${esc(b.date)}</div>`).join("")||"No batch"}<small>Added: ${esc(fmtTime(o.created_at))}</small></td></tr>`).join("")}</tbody></table></div>${isBoss()?`<h2>Day-wise batches</h2>${data.batches.map(b=>`<div class="card"><b>${esc(b.code)}</b> · ${esc(fmtTime(b.created_at))}<div>${b.total} total · ${b.completed} completed · ${b.pending} pending · ${b.finished_at?"Finished":"Active"}</div><button data-chain-batch="${esc(b.code)}">View orders</button> <button data-chain-progress="${esc(b.code)}">Done / Pending journey</button></div>`).join("")}<h2>Employee report (selected day / today)</h2>${data.employees.map(a=>`<div class="card"><b>${esc(a.name)}</b> · ${esc(a.stage||"Unassigned")}<div>${a.scanned} scanned · ${a.pending} currently held</div><button data-chain-person="${esc(a.name)}">View orders</button></div>`).join("")}`:""}`;el("chainRows").querySelectorAll("[data-chain-progress]").forEach(b=>b.onclick=()=>openBatchManage(b.dataset.chainProgress));el("chainRows").querySelectorAll("[data-chain-order]").forEach(b=>b.onclick=()=>goSearch(b.dataset.chainOrder));el("chainRows").querySelectorAll("[data-chain-batch],[data-chain-person]").forEach(b=>b.onclick=()=>{el("chainQuery").value=b.dataset.chainBatch||b.dataset.chainPerson;draw();window.scrollTo(0,0);});};const load=async()=>{try{data=await rpc("chain_data",{p_token:T(),p_date:el("chainDate").value||null});draw();}catch(e){if(el("chainRows"))el("chainRows").textContent=e.message;}};el("chainQuery").oninput=draw;el("chainStatus").onchange=draw;el("chainDate").onchange=load;el("chainRefresh").onclick=load;el("chainExport").onclick=()=>{const csv=v=>'"'+String(v??"").replace(/^[=+@-]/,"'$&").replace(/"/g,'""')+'"';downloadChain("chain-report.csv",[["Order","AWB","Model details","Status","Stage","Holder","Batches"],...shown.map(o=>[o.code,o.awb,o.details,o.status,o.stage,o.person,o.batches.map(b=>b.code+" "+b.date).join("; ")])].map(r=>r.map(csv).join(",")).join("\n"),"text/csv");};await load();refreshTimer=setInterval(()=>{if(document.activeElement&&!document.activeElement.matches("input,select"))load();},30000);
   }
 
   // ---------- search ----------
