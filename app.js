@@ -183,6 +183,7 @@
     stopCam();
     try { session.user = await rpc("me", { p_token: T() }); setSession(session); } catch (e) { return showError(e); }
     const u = session.user;
+    if (u.role !== "admin") mode = "single";
     $app.innerHTML = `
       <div class="row between">
         <div><div class="muted">Namaste,</div><h1>${esc(u.name)}</h1></div>
@@ -194,7 +195,7 @@
       ${u.stage_id ? "" : `<div class="alert amber">Aapko koi stage assign nahi hai, isliye scan nahi hoga. ${u.role === "admin" ? "Admin > Users me apna stage set karo." : "Admin se bolo."}</div>`}
       <div class="seg" style="margin-top:14px">
         <button id="m1" class="${mode === "single" ? "on" : ""}">Ek-ek order</button>
-        <button id="m2" class="${mode === "batch" ? "on" : ""}">Batch banao</button>
+        <button id="m2" ${u.role === "admin" ? "" : "hidden"} class="${mode === "batch" ? "on" : ""}">Batch banao</button>
       </div>
       <p class="muted" style="margin:8px 2px">${mode === "single"
         ? (batchSession ? "Batch " + esc(batchSession) + " khula hai: is batch ke labels scan karo." : "Order ka barcode ya batch slip scan karo. Order aapke naam ho jayega.")
@@ -207,7 +208,7 @@
       </form>
       <div id="prio"></div>
       <div id="res"></div>
-      <div id="batchBox"></div>
+      <div id="batchBox"></div><div id="myBatches"></div>
       <div id="sum"></div>`;
     document.getElementById("logout").onclick = () => doLogout();
     document.getElementById("m1").onclick = () => { mode = "single"; viewScan(); };
@@ -220,7 +221,7 @@
       handleCode(c, true);
     };
     if (store.get("camOn")) startCam();
-    renderLastResult(); renderBatchBox(); loadSummary();
+    renderLastResult(); renderBatchBox(); loadSummary(); loadBatchPicker();
     if (mode === "single" && batchSession) refreshBatch();
   }
 
@@ -400,19 +401,20 @@
   // ---- 500+ labels wale batch ke liye: dropdown + last digits search + limited rows ----
   const SHOW_ROWS = 50;
   let pendOpen = true, pendQ = "";
+  const isAdmin = () => session && session.user.role === "admin";
   const isBoss = () => session && ["admin", "supervisor"].includes(session.user.role);
   function filterList(list, q) {
     q = String(q || "").trim().toUpperCase();
     if (!q) return list;
-    return list.filter((x) => String(x.order_no || "").toUpperCase().includes(q) || String(x.awb || "").toUpperCase().includes(q));
+    return list.filter((x) => String(x.order_no || "").toUpperCase().includes(q) || String(x.awb || "").toUpperCase().includes(q) || String(x.details || "").toUpperCase().includes(q));
   }
   const prioBadge = (x) => (x.priority ? ` <span class="prio-badge">PRIORITY</span>` : "");
   function pendRowsHtml(pend) {
     const f = filterList(pend, pendQ), shown = f.slice(0, SHOW_ROWS);
     return (shown.map((x) => `<div class="${x.priority ? "prio-row" : ""}">
-        <div class="grow"><div>${lastDigits(x.order_no)} <span class="ns-badge">NOT SCANNED</span>${prioBadge(x)}</div>
+        <div class="grow"><div>${esc(x.order_no)} <span class="ns-badge">NOT SCANNED</span>${prioBadge(x)}</div>
           <div class="muted">${x.awb && x.awb !== x.order_no ? "AWB …" + esc(String(x.awb).slice(-4)) + " · " : ""}${esc(x.details || "")} · ${esc(x.person || "")}</div></div>
-        <button data-add="${esc(x.order_no)}">Mil gaya, add</button></div>`).join("")
+        <span class="muted">Barcode scan karo</span></div>`).join("")
       || `<div class="muted" style="background:#fff">"${esc(pendQ)}" se koi label nahi mila</div>`)
       + (f.length > SHOW_ROWS ? `<div class="muted" style="background:#fff">+ ${f.length - SHOW_ROWS} aur label. Upar aakhri digits likh ke dhoondo.</div>` : "");
   }
@@ -432,7 +434,7 @@
           <button id="bsClose">Batch band karo</button></div>
         <div class="muted" style="margin-top:4px"><b style="color:#111827">${d.total} ka batch</b> banaya tha · ${esc(d.created_by || "")}${d.created_stage ? " (" + esc(d.created_stage) + ")" : ""} · ${esc(fmtTime(d.created_at))}</div>
         <div class="grid3" style="margin-top:12px">
-          <div class="card stat" style="background:#ECFDF5"><b style="color:#047857">${recv.length}</b><span>Mere paas aaye</span></div>
+          <div class="card stat" style="background:#ECFDF5"><b style="color:#047857">${recv.length + Number(d.ahead || 0)}</b><span>Stage reached (incl. ahead)</span></div>
           <div class="card stat" style="background:#FEF2F2"><b style="color:#B91C1C">${pend.length}</b><span>Not scanned</span></div>
           <div class="card stat" style="background:#F3F4F6"><b>${d.ahead}</b><span>Aage ja chuke</span></div>
         </div>
@@ -446,16 +448,16 @@
             <summary><span class="ns-dot"></span>${pend.length} label NOT SCANNED <span class="muted">(${pendOpen ? "band karo" : "kholo"})</span></summary>
             <p class="muted" style="margin:8px 0 6px">${esc(d.prev_stage || "Pichhla stage")} se aane wale labels. Jo label na mile, uske <b>aakhri 4 digit</b> yahan likho aur tray me dhoondo.</p>
             <label for="pendQ" style="position:absolute;left:-9999px">Label dhoondo</label>
-            <input id="pendQ" inputmode="search" placeholder="Aakhri digits se dhoondo, jaise 4821" value="${esc(pendQ)}" autocomplete="off">
+            <input id="pendQ" inputmode="search" placeholder="Search order, AWB or model" value="${esc(pendQ)}" autocomplete="off">
             <div class="list notscanned" id="pendList" style="margin-top:8px;max-height:380px;overflow:auto">${pendRowsHtml(pend)}</div>
           </details>
           <div style="height:10px"></div>
-          <button class="big" id="bsAll">Bina scan kiye saare ${pend.length} le liye</button>`
+          <p class="muted">Har order ka individual scan zaroori hai.</p>`
         : `<div class="result ok"><div class="t">${recv.length ? "Is batch ka aapke liye kuch baaki nahi hai" : "Is batch ka koi label abhi aapke liye nahi aaya"}</div></div>`}
         ${recv.length ? `<details style="margin-top:10px"><summary class="muted">Mere paas aaye (${recv.length}) dekho</summary>
             <div class="list" style="margin-top:6px;border:1px solid #F0F1F3;max-height:300px;overflow:auto">${recv.slice(0, 100).map((x) => `<div><span class="grow">${esc(x.order_no)}${prioBadge(x)}</span><span class="muted">${esc(x.person || "")}</span></div>`).join("")}
             ${recv.length > 100 ? `<div class="muted">+ ${recv.length - 100} aur</div>` : ""}</div></details>` : ""}
-        ${isBoss() ? `<button id="bsManage" style="margin-top:10px;width:100%">Admin control: is batch ke orders manage karo</button>` : ""}
+        ${isAdmin() ? `<button id="bsManage" style="margin-top:10px;width:100%">Admin control: is batch ke orders manage karo</button>` : ""}
         <div style="margin-top:14px;font-weight:600">Batch ke remarks</div>
         ${remarksHtml(d.remarks) || `<div class="muted">Abhi koi remark nahi</div>`}
         ${remarkForm(d.code, "Agle stage ke liye is batch ka status likho…")}
@@ -510,7 +512,7 @@
       try {
         const r = await rpc("create_batch", { p_token: T(), p_codes: batchList });
         batchList = []; store.set("batchList", batchList); renderBatchBox(); loadSummary();
-        showSlip(r.code, r.count, r.skipped || []);
+        showSlip(r.code, r.count, r.skipped || []); loadBatchPicker();
       } catch (e) { toast(e.message); }
     };
   }
@@ -524,7 +526,7 @@
     const u = session.user;
     const html = `<div class="slip"><div style="font-size:22px;font-weight:700">${esc(code)}</div>
       ${slipSvg(code)}<div style="font-size:20px;font-weight:700">${count} ka batch</div>
-      <div>${esc(u.name)} · ${esc(u.stage_name || "")} · ${esc(fmtTime(new Date()))}</div></div>`;
+      <div>${esc(u.name)} · Order Received · ${esc(fmtTime(new Date()))}</div></div>`;
     $modal.innerHTML = `<div class="sheet"><h1>${count} ka batch ban gaya</h1>
       <p class="muted">Ye slip print karke tray pe lagao. Agla stage ye slip scan karke batch kholega aur labels scan karega.</p>
       ${skipped.length ? `<div class="alert amber"><b>${skipped.length} label add nahi hue:</b>${skipped.map((s) => `<div>${esc(s.order_no)} – ${esc(s.message)}</div>`).join("")}</div>` : ""}
@@ -568,10 +570,11 @@
     return n ? n.id : null;
   }
   function stageOptions(stages, sel) {
-    return stages.map((s) => `<option value="${s.id}" ${s.id === sel ? "selected" : ""}>${esc(s.name)} pe bhejo</option>`).join("")
-      + `<option value="cancel">Cancel / clear karo (flow se hatao)</option>`;
+    return stages.map((s) => `<option value="${s.id}" ${s.id === sel ? "selected" : ""}>${esc(s.name)} pe bhejo</option>`).join("");
   }
   async function doAdminMove(codes, stageVal, note, batchCode) {
+    if (!isAdmin()) throw new Error("Admin only");
+    if (!note || !note.trim()) throw new Error("Override reason required");
     const isCancel = stageVal === "cancel";
     const what = codes.length === 1 ? codes[0] : codes.length + " orders";
     if (!confirm(isCancel ? `${what} ko cancel/clear karna hai? Ye flow se hat jayenge.` : `${what} ko chuni hui stage pe bhejna hai?`)) return false;
@@ -582,44 +585,27 @@
   }
   function closeModal() { $modal.hidden = true; $modal.innerHTML = ""; }
 
+  async function loadBatchPicker(){
+    const box=document.getElementById("myBatches"); if(!box)return;
+    try { const rows=await rpc("chain_batches",{p_token:T()}); if(!box.isConnected)return;
+      box.innerHTML=`<h2>Day-wise batches</h2><div class="card"><input id="batchDateFilter" type="date"><div id="batchPickerRows"></div></div>`;
+      const draw=()=>{const date=box.querySelector("#batchDateFilter").value; const list=box.querySelector("#batchPickerRows");
+        list.innerHTML=rows.filter(b=>!date||new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Kolkata",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date(b.created_at))===date).map(b=>`<div class="card"><b>${esc(b.code)}</b> · ${esc(fmtTime(b.created_at))}<div>${b.total} total · ${b.shipped} shipped · ${b.total-b.shipped} pending</div><button data-progress="${esc(b.code)}">Stage comparison</button> ${b.finished_at?"Finished":`<button data-open-batch="${esc(b.code)}">Open for scanning</button>`}</div>`).join("")||"No batches";
+        list.querySelectorAll("[data-progress]").forEach(b=>b.onclick=()=>openBatchManage(b.dataset.progress));
+        list.querySelectorAll("[data-open-batch]").forEach(b=>b.onclick=()=>{mode="single";batchSession=b.dataset.openBatch;store.set("batchSession",batchSession);batchData=null;viewScan();});};
+      box.querySelector("#batchDateFilter").onchange=draw;draw();
+    }catch(e){box.textContent=e.message;}
+  }
   async function openBatchManage(code, after) {
-    let v;
-    try { v = await rpc("batch_admin_view", { p_token: T(), p_code: code }); } catch (e) { return toast(e.message); }
-    const opts = stageOptions(v.all_stages || []);
-    $modal.innerHTML = `<div class="sheet">
-      <div class="row between"><h1>${esc(v.code)}</h1><button id="mclose">Band karo</button></div>
-      <p class="muted"><b style="color:#111827">${v.total} ka batch</b> · ${esc(v.created_by || "")} · ${esc(fmtTime(v.created_at))}</p>
-      <p class="muted">Jo orders kisi stage pe ruke hain unhe aage badhao, pichhe bhejo ya cancel karo. Har badlaav remark me likha jayega.</p>
-      ${(v.groups || []).map((g, i) => `<div class="card" style="border:1px solid var(--line);margin-top:10px">
-          <div class="row between"><b>${esc(g.stage)}${g.person ? " – " + esc(g.person) : ""}</b><b style="font-size:18px">${g.n}</b></div>
-          <details><summary class="muted">Orders dekho</summary><div class="muted" style="margin-top:4px">${(g.orders || []).slice(0, 200).map(esc).join(", ")}${g.n > 200 ? " … +" + (g.n - 200) : ""}</div></details>
-          ${g.stage === "Cancelled" ? "" : `<div class="row" style="margin-top:8px;flex-wrap:wrap">
-            <label for="gs${i}" style="position:absolute;left:-9999px">Kahan bhejna hai</label>
-            <select id="gs${i}" class="grow">${stageOptions(v.all_stages || [], nextStageId(v.all_stages || [], g.stage))}</select>
-            <input id="gn${i}" class="grow" placeholder="Note (optional)">
-            <button class="primary" data-g="${i}">Ye ${g.n} bhejo</button></div>`}
-        </div>`).join("")}
-      <div class="card" style="border:1px solid var(--line);margin-top:10px">
-        <b>Sirf ek ya kuch order</b>
-        <label for="one">Order ID / AWB (comma se alag)</label><input id="one" placeholder="SP1234, SP5678">
-        <div class="row" style="margin-top:8px;flex-wrap:wrap">
-          <select id="ones" class="grow">${opts}</select><input id="onen" class="grow" placeholder="Note (optional)">
-          <button class="primary" id="onego">Bhejo</button></div>
-      </div></div>`;
-    $modal.hidden = false;
-    document.getElementById("mclose").onclick = closeModal;
-    const refresh = () => { if (after) after(); openBatchManage(code, after); };
-    $modal.querySelectorAll("[data-g]").forEach((b) => b.onclick = async () => {
-      const i = Number(b.dataset.g), g = v.groups[i];
-      try { if (await doAdminMove(g.orders, document.getElementById("gs" + i).value, document.getElementById("gn" + i).value.trim(), v.code)) refresh(); }
-      catch (e) { toast(e.message); }
-    });
-    document.getElementById("onego").onclick = async () => {
-      const codes = document.getElementById("one").value.split(/[,\s]+/).filter(Boolean);
-      if (!codes.length) return toast("Order ID likho");
-      try { if (await doAdminMove(codes, document.getElementById("ones").value, document.getElementById("onen").value.trim(), v.code)) refresh(); }
-      catch (e) { toast(e.message); }
-    };
+    let v; try{v=await rpc("chain_batch_progress",{p_token:T(),p_code:code});}catch(e){return toast(e.message);}
+    $modal.innerHTML=`<div class="sheet"><div class="row between"><h1>${esc(v.code)}</h1><button id="mclose">Close</button></div><p>${v.total} total orders · ${esc(fmtTime(v.created_at))}</p><div id="progressCounts"></div><label>Stage</label><select id="progressStage">${v.stages.map(s=>`<option value="${s.id}" ${s.id===v.my_stage?"selected":""}>${esc(s.name)}</option>`).join("")}</select><label>Filter</label><select id="progressFilter"><option value="pending">Pending / waiting</option><option value="ready">Ready to scan</option><option value="scanned">Scanned</option><option value="override">Admin override / bypass</option><option value="all">All</option></select><input id="progressQuery" placeholder="Search model, order, AWB, holder"><div id="progressRows"></div>${isAdmin()&&!v.finished_at?`<h2>Admin override</h2><p class="muted">Scan barcode or enter order IDs; select the stage to mark reached. Reason required.</p><input id="overrideCodes" placeholder="Order ID / AWB (comma separated)"><select id="overrideStage">${stageOptions(v.stages)}</select><input id="overrideReason" placeholder="Reason required"><button id="overrideGo" class="primary">Override selected orders</button>`:""}</div>`;
+    $modal.hidden=false;document.getElementById("mclose").onclick=closeModal;
+    const get=id=>document.getElementById(id);
+    const state=(o,s)=>o.scanned.includes(s.id)?"scanned":(o.overrides.includes(s.id)||o.position>=s.position)?"override":o.position===s.position-1?"ready":"waiting";
+    get("progressCounts").innerHTML=v.stages.map(s=>{const n=v.orders.filter(o=>state(o,s)==="scanned").length,a=v.orders.filter(o=>state(o,s)==="override").length,r=v.orders.filter(o=>state(o,s)==="ready").length;return `<div class="card"><button class="link" data-progress-stage="${s.id}">${esc(s.name)}</button><div class="muted">Assigned: ${esc(s.assigned||"Not assigned")}</div><b>${v.total} total · ${n} scanned · ${a} override/bypassed · ${v.total-n-a} pending</b><div>${r} ready to scan · ${v.total-n-a-r} waiting previous stage</div></div>`;}).join("");
+    const draw=()=>{const s=v.stages.find(s=>s.id===Number(get("progressStage").value));const f=get("progressFilter").value,q=get("progressQuery").value.toLowerCase();const rows=v.orders.filter(o=>{const st=state(o,s);return (f==="all"||f===st||(f==="pending"&&["ready","waiting"].includes(st)))&&JSON.stringify(o).toLowerCase().includes(q);});get("progressRows").innerHTML=`<h2>${rows.length} orders</h2>`+rows.map(o=>`<div class="card"><b>${esc(o.code)}</b> · ${esc(o.details||"Model not imported")}<div>${esc(o.awb||"")}</div><div>${esc(o.stage||"Unscanned")} · Last scanned by: ${esc(o.holder||"Unassigned")}</div><div class="muted">${esc(state(o,s))} · ${esc(fmtTime(o.stage_since))}</div></div>`).join("");};
+    get("progressStage").onchange=draw;get("progressFilter").onchange=draw;get("progressQuery").oninput=draw; $modal.querySelectorAll("[data-progress-stage]").forEach(b=>b.onclick=()=>{get("progressStage").value=b.dataset.progressStage;draw();});draw();
+    if(get("overrideGo"))get("overrideGo").onclick=async()=>{try{const codes=get("overrideCodes").value.toUpperCase().split(/[,\s]+/).filter(Boolean);if(!codes.length)return toast("Enter order ID / AWB");if(await doAdminMove(codes,get("overrideStage").value,get("overrideReason").value,v.code)){if(after)after();openBatchManage(code,after);}}catch(e){toast(e.message);}};
   }
   function goSearch(code) {
     store.set("lastSearch", code);
@@ -639,7 +625,7 @@
           <button id="rf">Refresh</button></div>
         <div class="grid3" style="margin-top:14px">
           <div class="card stat" style="background:#111827;color:#fff"><b>${d.in_progress}</b><span style="color:#D1D5DB">Chal rahe</span></div>
-          <div class="card stat"><b style="color:#047857">${d.packed_today}</b><span>Aaj packed</span></div>
+          <div class="card stat"><b style="color:#047857">${d.packed_today}</b><span>Aaj shipped</span></div>
           <div class="card stat"><b style="color:#B91C1C">${d.stuck}</b><span>Atke hue</span></div>
         </div>
         <h2>Priority orders (${pr.length})</h2>
@@ -660,7 +646,7 @@
             <div class="grow"><b>${esc(s.name)}</b><div class="muted">${esc(s.people || "Koi assign nahi")} · limit ${esc(s.limit_hours)} ghante</div></div>
             <div style="text-align:right"><b style="font-size:18px">${s.count}</b>${s.stuck ? `<div style="color:#B91C1C;font-size:12px">${s.stuck} atke</div>` : ""}</div>
           </div>`).join("")}</div>
-        <p class="muted">Aakhri stage pe aaj ke packed orders dikhte hain.</p>
+        <p class="muted">Aakhri stage pe aaj ke shipped orders dikhte hain.</p>
         ${d.stuck_list.length ? `<h2>Atke hue orders (tap karke clear karo)</h2><div class="list">${d.stuck_list.map((x) => `<div>
             <div class="grow"><button class="link" style="padding:0" data-go="${esc(x.order_no)}"><b>${esc(x.order_no)}</b></button><div class="muted">${esc(x.stage)} · ${esc(x.person || "")}</div></div>
             <span style="color:#B91C1C;font-size:13px">${esc(ago(x.stage_since))}</span></div>`).join("")}</div>` : ""}
@@ -700,7 +686,7 @@
   document.addEventListener("click",async e=>{const b=e.target.closest("[data-delete-remark]");if(!b)return;if(!confirm("Is message ko permanently delete karein?"))return;try{await rpc("delete_chain_remark",{p_token:T(),p_id:Number(b.dataset.deleteRemark)});b.parentElement.remove();toast("Message deleted");}catch(err){toast(err.message);}});
   async function viewChain(){
     $app.innerHTML=`<h1>Production Chain</h1><div class="card chain-filters"><label>Order / batch date (IST)<input type="date" id="chainDate"></label><input id="chainQuery" placeholder="Model, order, AWB, employee, batch"><select id="chainStatus"><option value="">All statuses</option><option>Pending</option><option>Delayed</option><option>Completed</option><option>Unscanned</option></select><button id="chainRefresh">Refresh</button><button id="chainExport">Export CSV</button></div><div id="chainRows">Loading…</div>`;
-    let data={orders:[],batches:[],employees:[]}, shown=[];const el=id=>document.getElementById(id);const draw=()=>{if(!el("chainRows"))return;const q=el("chainQuery").value.toLowerCase(),status=el("chainStatus").value;shown=data.orders.filter(o=>(!status||o.status===status)&&JSON.stringify(o).toLowerCase().includes(q));const count=x=>shown.filter(o=>o.status===x).length;el("chainRows").innerHTML=`<div class="grid2">${["Pending","Delayed","Completed","Unscanned"].map(x=>`<div class="card stat"><b>${count(x)}</b><span>${x}</span></div>`).join("")}</div><h2>Orders (${shown.length})</h2><div class="chain-table"><table><thead><tr><th>Order / model details</th><th>Status / holder</th><th>Batch / date</th></tr></thead><tbody>${shown.map(o=>`<tr><td><button class="link" data-chain-order="${esc(o.code)}">${esc(o.code)}</button><div>${esc(o.details||"Model details missing — import CSV")}</div><small>${esc(o.awb||"")}</small></td><td><b class="status-${o.status.toLowerCase()}">${o.status}</b><div>${esc(o.stage||"Not scanned")} · ${esc(o.person||"Unassigned")}</div><small>${esc(fmtTime(o.stage_since))}</small></td><td>${o.batches.map(b=>`<div>${esc(b.code)} · ${esc(b.date)}</div>`).join("")||"No batch"}<small>Added: ${esc(fmtTime(o.created_at))}</small></td></tr>`).join("")}</tbody></table></div>${isBoss()?`<h2>Day-wise batches</h2>${data.batches.map(b=>`<div class="card"><b>${esc(b.code)}</b> · ${esc(fmtTime(b.created_at))}<div>${b.total} total · ${b.completed} completed · ${b.pending} pending · ${b.finished_at?"Finished":"Active"}</div><button data-chain-batch="${esc(b.code)}">View orders</button></div>`).join("")}<h2>Employee report (selected day / today)</h2>${data.employees.map(a=>`<div class="card"><b>${esc(a.name)}</b> · ${esc(a.stage||"Unassigned")}<div>${a.scanned} scanned · ${a.pending} currently held</div><button data-chain-person="${esc(a.name)}">View orders</button></div>`).join("")}`:""}`;el("chainRows").querySelectorAll("[data-chain-order]").forEach(b=>b.onclick=()=>goSearch(b.dataset.chainOrder));el("chainRows").querySelectorAll("[data-chain-batch],[data-chain-person]").forEach(b=>b.onclick=()=>{el("chainQuery").value=b.dataset.chainBatch||b.dataset.chainPerson;draw();window.scrollTo(0,0);});};const load=async()=>{try{data=await rpc("chain_data",{p_token:T(),p_date:el("chainDate").value||null});draw();}catch(e){if(el("chainRows"))el("chainRows").textContent=e.message;}};el("chainQuery").oninput=draw;el("chainStatus").onchange=draw;el("chainDate").onchange=load;el("chainRefresh").onclick=load;el("chainExport").onclick=()=>{const csv=v=>'"'+String(v??"").replace(/^[=+@-]/,"'$&").replace(/"/g,'""')+'"';downloadChain("chain-report.csv",[["Order","AWB","Model details","Status","Stage","Holder","Batches"],...shown.map(o=>[o.code,o.awb,o.details,o.status,o.stage,o.person,o.batches.map(b=>b.code+" "+b.date).join("; ")])].map(r=>r.map(csv).join(",")).join("\n"),"text/csv");};await load();refreshTimer=setInterval(()=>{if(document.activeElement&&!document.activeElement.matches("input,select"))load();},30000);
+    let data={orders:[],batches:[],employees:[]}, shown=[];const el=id=>document.getElementById(id);const draw=()=>{if(!el("chainRows"))return;const q=el("chainQuery").value.toLowerCase(),status=el("chainStatus").value;shown=data.orders.filter(o=>(!status||o.status===status)&&JSON.stringify(o).toLowerCase().includes(q));const count=x=>shown.filter(o=>o.status===x).length;el("chainRows").innerHTML=`<div class="grid2">${["Pending","Delayed","Completed","Unscanned"].map(x=>`<div class="card stat"><b>${count(x)}</b><span>${x}</span></div>`).join("")}</div><h2>Orders (${shown.length})</h2><div class="chain-table"><table><thead><tr><th>Order / model details</th><th>Status / holder</th><th>Batch / date</th></tr></thead><tbody>${shown.map(o=>`<tr><td><button class="link" data-chain-order="${esc(o.code)}">${esc(o.code)}</button><div>${esc(o.details||"Model details missing — import CSV")}</div><small>${esc(o.awb||"")}</small></td><td><b class="status-${o.status.toLowerCase()}">${o.status}</b><div>${esc(o.stage||"Not scanned")} · ${esc(o.person||"Unassigned")}</div><small>${esc(fmtTime(o.stage_since))}</small></td><td>${o.batches.map(b=>`<div>${esc(b.code)} · ${esc(b.date)}</div>`).join("")||"No batch"}<small>Added: ${esc(fmtTime(o.created_at))}</small></td></tr>`).join("")}</tbody></table></div>${isBoss()?`<h2>Day-wise batches</h2>${data.batches.map(b=>`<div class="card"><b>${esc(b.code)}</b> · ${esc(fmtTime(b.created_at))}<div>${b.total} total · ${b.completed} completed · ${b.pending} pending · ${b.finished_at?"Finished":"Active"}</div><button data-chain-batch="${esc(b.code)}">View orders</button> <button data-chain-progress="${esc(b.code)}">Stage comparison</button></div>`).join("")}<h2>Employee report (selected day / today)</h2>${data.employees.map(a=>`<div class="card"><b>${esc(a.name)}</b> · ${esc(a.stage||"Unassigned")}<div>${a.scanned} scanned · ${a.pending} currently held</div><button data-chain-person="${esc(a.name)}">View orders</button></div>`).join("")}`:""}`;el("chainRows").querySelectorAll("[data-chain-progress]").forEach(b=>b.onclick=()=>openBatchManage(b.dataset.chainProgress));el("chainRows").querySelectorAll("[data-chain-order]").forEach(b=>b.onclick=()=>goSearch(b.dataset.chainOrder));el("chainRows").querySelectorAll("[data-chain-batch],[data-chain-person]").forEach(b=>b.onclick=()=>{el("chainQuery").value=b.dataset.chainBatch||b.dataset.chainPerson;draw();window.scrollTo(0,0);});};const load=async()=>{try{data=await rpc("chain_data",{p_token:T(),p_date:el("chainDate").value||null});draw();}catch(e){if(el("chainRows"))el("chainRows").textContent=e.message;}};el("chainQuery").oninput=draw;el("chainStatus").onchange=draw;el("chainDate").onchange=load;el("chainRefresh").onclick=load;el("chainExport").onclick=()=>{const csv=v=>'"'+String(v??"").replace(/^[=+@-]/,"'$&").replace(/"/g,'""')+'"';downloadChain("chain-report.csv",[["Order","AWB","Model details","Status","Stage","Holder","Batches"],...shown.map(o=>[o.code,o.awb,o.details,o.status,o.stage,o.person,o.batches.map(b=>b.code+" "+b.date).join("; ")])].map(r=>r.map(csv).join(",")).join("\n"),"text/csv");};await load();refreshTimer=setInterval(()=>{if(document.activeElement&&!document.activeElement.matches("input,select"))load();},30000);
   }
 
   // ---------- search ----------
@@ -722,7 +708,7 @@
         const o = await rpc("order_search", { p_token: T(), p_code: q });
         const ev = o.events || [], code = o.order_no || o.awb;
         const status = o.cancelled ? `<span class="chip" style="background:#FEF2F2;color:#B91C1C">Cancelled</span>`
-          : `<span class="chip ${o.done ? "" : "blue"}">${o.done ? "Packed" : "Abhi: " + esc(o.current_stage || "-")}</span>`;
+          : `<span class="chip ${o.done ? "" : "blue"}">${o.done ? "Shipped" : "Abhi: " + esc(o.current_stage || "-")}</span>`;
         box.innerHTML = `
           <div class="card" style="margin-top:14px">
             ${o.priority ? `<div class="prio-banner">PRIORITY${o.priority_note ? " – " + esc(o.priority_note) : ""}</div>` : ""}
@@ -730,12 +716,12 @@
             <div class="muted" style="margin-top:4px">${o.awb ? "AWB " + esc(o.awb) : ""} ${o.details ? "· " + esc(o.details) : ""}</div>
             ${o.current_user && !o.cancelled ? `<div style="margin-top:8px">Abhi kiske paas: <b>${esc(o.current_user)}</b> · ${esc(ago(o.stage_since))} se</div>` : ""}
           </div>
-          ${isBoss() ? `<div class="card" style="margin-top:10px;border:1px solid #DDD6FE">
+          ${isAdmin() ? `<div class="card" style="margin-top:10px;border:1px solid #DDD6FE">
               <b style="color:#5B21B6">Admin control</b>
               <div class="row" style="margin-top:8px;flex-wrap:wrap">
                 <label for="as" style="position:absolute;left:-9999px">Kahan bhejna hai</label>
                 <select id="as" class="grow">${stageOptions(o.all_stages || [], nextStageId(o.all_stages || [], o.current_stage))}</select>
-                <input id="an" class="grow" placeholder="Note (optional)">
+                <input id="an" class="grow" placeholder="Override reason required">
                 <button class="primary" id="ago">Bhejo</button></div>
               <div class="row" style="margin-top:8px">
                 <button id="aprio" class="grow">${o.priority ? "Priority hatao" : "PRIORITY lagao"}</button></div>
@@ -825,8 +811,8 @@
       <div class="list">${d.stages.map((s, i) => `<div style="${s.active ? "" : "opacity:.5"}">
           <span class="badge">${i + 1}</span>
           <div class="grow"><b>${esc(s.name)}</b><div class="muted">Limit ${esc(s.limit_hours)} ghante${s.active ? "" : " · Band"}</div></div>
-          <button class="link" data-up="${s.id}" aria-label="Upar">↑</button>
-          <button class="link" data-down="${s.id}" aria-label="Neeche">↓</button>
+          
+          
           <button class="link" data-edit="${s.id}">Edit</button></div>`).join("")}</div>
       <form id="sf" class="card" style="margin-top:14px">
         <b id="sfTitle">Naya stage</b>
